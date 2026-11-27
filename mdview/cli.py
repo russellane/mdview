@@ -63,8 +63,11 @@ class MdviewCLI(BaseCLI):
             title = self._md_path.name
 
         self._title = title
+        self._base_dir = self._md_path.resolve().parent if self._md_path else Path.cwd()
         self._css = GITHUB_CSS_LIGHT if self.options.light else GITHUB_CSS_DARK
-        html_document = create_html_document(self._md_content, title=title, css=self._css)
+        html_document = create_html_document(
+            self._md_content, title=title, css=self._css, base_dir=self._base_dir
+        )
 
         webview.create_window(
             f"Markdown Viewer - {title}",
@@ -84,7 +87,11 @@ class MdviewCLI(BaseCLI):
             except OSError as err:
                 print(f"Error: {err}", file=sys.stderr)
         return create_html_document(
-            self._md_content, title=self._title, css=self._css, scroll_y=scroll_y
+            self._md_content,
+            title=self._title,
+            css=self._css,
+            scroll_y=scroll_y,
+            base_dir=self._base_dir,
         )
 
 

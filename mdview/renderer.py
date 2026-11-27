@@ -1,5 +1,13 @@
 """Markdown to HTML rendering with GitHub-style CSS."""
 
+import base64
+import html
+import json
+import mimetypes
+import re
+from pathlib import Path
+from urllib.parse import unquote, urlparse
+
 import markdown
 
 # -------------------------------------------------------------------------------
@@ -477,6 +485,309 @@ RELOAD_SCRIPT = """<style>
 })();
 </script>"""
 
+# Click a table header to sort by that column: ascending, descending, then original order.
+# Numeric columns ($1,234 / −7.9% / +$13,550.00 (−6.5%)) sort by their leading number.
+# Total rows (first cell starting with "Total", or empty) stay at the bottom.
+TABLE_SORT_SCRIPT = """<style>
+th[data-mdview-sort] { cursor: pointer; -webkit-user-select: none; user-select: none; }
+th[data-mdview-sort]::after { content: "\\00a0\\2195"; opacity: 0.3; }
+th[data-mdview-sort="asc"]::after { content: "\\00a0\\25B2"; opacity: 0.8; }
+th[data-mdview-sort="desc"]::after { content: "\\00a0\\25BC"; opacity: 0.8; }
+</style>
+<script>
+(function () {
+    function num(text) {
+        var t = text.replace(/[\\u2212\\u2013]/g, "-").replace(/[$,%+~*\\s]/g, "");
+        var m = t.match(/^-?\\d+(\\.\\d+)?/);
+        return m ? parseFloat(m[0]) : null;
+    }
+    function isTotal(row) {
+        var c = row.cells[0];
+        if (!c) { return true; }
+        var t = c.textContent.trim();
+        return t === "" || /^total\\b/i.test(t);
+    }
+    function sortTable(table, col, th) {
+        var tbody = table.tBodies[0];
+        if (!tbody) { return; }
+        var state = th.getAttribute("data-mdview-sort");
+        var next = state === "none" ? "asc" : state === "asc" ? "desc" : "none";
+        table.querySelectorAll("th[data-mdview-sort]").forEach(function (h) {
+            h.setAttribute("data-mdview-sort", "none");
+        });
+        th.setAttribute("data-mdview-sort", next);
+        var rows = Array.prototype.slice.call(tbody.rows);
+        var body = rows.filter(function (r) { return !isTotal(r); });
+        var totals = rows.filter(isTotal);
+        function cell(r) { return r.cells[col] ? r.cells[col].textContent.trim() : ""; }
+        if (next === "none") {
+            body.sort(function (a, b) { return a._mdviewIndex - b._mdviewIndex; });
+        } else {
+            var numeric = body.every(function (r) {
+                return cell(r) === "" || num(cell(r)) !== null;
+            });
+            var dir = next === "asc" ? 1 : -1;
+            body.sort(function (a, b) {
+                var x = cell(a), y = cell(b);
+                if (x === "" || y === "") { return (x === "") - (y === ""); }
+                var d = numeric ? num(x) - num(y) :
+                    x.localeCompare(y, undefined, { numeric: true, sensitivity: "base" });
+                return d * dir || a._mdviewIndex - b._mdviewIndex;
+            });
+        }
+        body.concat(totals).forEach(function (r) { tbody.appendChild(r); });
+        var detail = { col: col, state: next };
+        table.dispatchEvent(new CustomEvent("mdview-sort", { detail: detail }));
+    }
+    window.mdview = { num: num, isTotal: isTotal };
+    document.querySelectorAll("table").forEach(function (table) {
+        var tbody = table.tBodies[0];
+        if (!table.tHead || !tbody) { return; }
+        Array.prototype.forEach.call(tbody.rows, function (r, i) { r._mdviewIndex = i; });
+        Array.prototype.forEach.call(table.tHead.rows[0].cells, function (th, col) {
+            th.setAttribute("data-mdview-sort", "none");
+            th.title = "Click to sort";
+            th.addEventListener("click", function () { sortTable(table, col, th); });
+        });
+    });
+})();
+</script>"""
+
+# Draw a bar chart from the table above a ```chart block, as inline SVG. The block holds
+# "key: value" lines, all optional:
+#   - type  hbar | vbar (default hbar)
+#   - label column for bar labels (default first column)
+#   - value column for bar values (default first numeric column)
+#   - title title while showing the `value` column (default its header)
+# Sorting the table redraws the chart in the new row order. Sorting by a numeric column
+# also switches the chart to that column; restoring the original order restores `value`.
+CHART_SCRIPT = """<style>
+.mdview-chart { margin: 8px 0 24px; }
+.mdview-chart svg { display: block; overflow: visible; }
+.mdview-chart-error { color: #f85149; font-size: 13px; }
+</style>
+<script>
+(function () {
+    var M = window.mdview;
+    if (!M) { return; }
+    var SVGNS = "http://www.w3.org/2000/svg";
+    var FONT = "13px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
+    var TITLE_FONT = "600 15px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
+    var ctx = document.createElement("canvas").getContext("2d");
+    function textWidth(s, font) { ctx.font = font || FONT; return ctx.measureText(s).width; }
+    function isDark() {
+        var m = getComputedStyle(document.body).backgroundColor.match(/[0-9.]+/g);
+        return m ? 0.299 * m[0] + 0.587 * m[1] + 0.114 * m[2] < 128 : false;
+    }
+    function el(name, attrs, parent, text) {
+        var e = document.createElementNS(SVGNS, name);
+        Object.keys(attrs).forEach(function (k) { e.setAttribute(k, attrs[k]); });
+        if (text !== undefined) { e.textContent = text; }
+        if (parent) { parent.appendChild(e); }
+        return e;
+    }
+    function fit(s, w) {
+        if (textWidth(s) <= w) { return s; }
+        while (s.length > 1 && textWidth(s + "…") > w) { s = s.slice(0, -1); }
+        return s + "…";
+    }
+    function findTable(div) {
+        for (var e = div.previousElementSibling; e; e = e.previousElementSibling) {
+            if (e.tagName === "TABLE") { return e; }
+            if (/^H[1-6]$/.test(e.tagName)) { return null; }
+        }
+        return null;
+    }
+    function headers(table) {
+        return Array.prototype.map.call(table.tHead.rows[0].cells, function (c) {
+            return c.textContent.trim();
+        });
+    }
+    function cellText(r, c) { return r.cells[c] ? r.cells[c].textContent.trim() : ""; }
+    function bodyRows(table) {
+        return Array.prototype.filter.call(table.tBodies[0].rows, function (r) {
+            return !M.isTotal(r);
+        });
+    }
+    function isNumericCol(table, c) {
+        var vals = bodyRows(table).map(function (r) { return cellText(r, c); })
+            .filter(function (t) { return t !== ""; });
+        return vals.length > 0 && vals.every(function (t) { return M.num(t) !== null; });
+    }
+    function extent(data) {
+        var vs = data.map(function (d) { return d.v; });
+        var lo = Math.min(0, Math.min.apply(null, vs));
+        var hi = Math.max(0, Math.max.apply(null, vs));
+        return hi === lo ? [lo, lo + 1] : [lo, hi];
+    }
+    function hbar(svgParent, data, title, W, C, ink) {
+        var rowH = 26, barH = 16, titleH = 30, pad = 8;
+        function widest(key) {
+            return Math.max.apply(null, data.map(function (d) { return textWidth(d[key]); }));
+        }
+        var labelW = widest("label") + 16, valW = widest("text") + 10;
+        var ext = extent(data), lo = ext[0], hi = ext[1];
+        var x0 = labelW + (lo < 0 ? valW : 0), x1 = W - (hi > 0 ? valW : 0) - pad;
+        if (x1 - x0 < 120) { x1 = x0 + 120; W = x1 + valW + pad; }
+        function x(v) { return x0 + (v - lo) / (hi - lo) * (x1 - x0); }
+        var H = titleH + data.length * rowH + pad, zx = x(0);
+        var svg = el("svg", { width: W, height: H, role: "img", "aria-label": title },
+            svgParent);
+        el("text", { x: 0, y: 16, fill: ink, style: "font:" + TITLE_FONT }, svg, title);
+        data.forEach(function (d, i) {
+            var cy = titleH + i * rowH + rowH / 2, end = x(d.v);
+            var bx = Math.min(zx, end), bw = Math.max(1, Math.abs(end - zx));
+            el("text", { x: labelW - 10, y: cy, "text-anchor": "end",
+                "dominant-baseline": "central", fill: ink, style: "font:" + FONT },
+                svg, d.label);
+            var bar = el("rect", { x: bx, y: cy - barH / 2, width: bw, height: barH, rx: 3,
+                fill: d.v < 0 ? C.neg : C.pos }, svg);
+            el("title", {}, bar, d.label + ": " + d.text);
+            el("text", { x: d.v < 0 ? bx - 5 : bx + bw + 5, y: cy,
+                "dominant-baseline": "central", "text-anchor": d.v < 0 ? "end" : "start",
+                fill: C.ink2, style: "font:" + FONT }, svg, d.text);
+        });
+        el("line", { x1: zx, x2: zx, y1: titleH - 2, y2: H - pad + 2, stroke: C.axis }, svg);
+    }
+    function vbar(svgParent, data, title, W, C, ink) {
+        var titleH = 30, valH = 18, plotH = 220, labelH = 22, pad = 8;
+        var ext = extent(data), lo = ext[0], hi = ext[1];
+        var slot = (W - 2 * pad) / data.length, barW = Math.min(44, slot * 0.6);
+        var top = titleH + valH, bottom = top + plotH;
+        function y(v) { return bottom - (v - lo) / (hi - lo) * plotH; }
+        var labelY = bottom + (lo < 0 ? valH : 0) + 14, H = labelY + labelH / 2 + pad, zy = y(0);
+        var svg = el("svg", { width: W, height: H, role: "img", "aria-label": title },
+            svgParent);
+        el("text", { x: 0, y: 16, fill: ink, style: "font:" + TITLE_FONT }, svg, title);
+        data.forEach(function (d, i) {
+            var cx = pad + slot * (i + 0.5), end = y(d.v);
+            var by = Math.min(zy, end), bh = Math.max(1, Math.abs(end - zy));
+            var bar = el("rect", { x: cx - barW / 2, y: by, width: barW, height: bh, rx: 3,
+                fill: d.v < 0 ? C.neg : C.pos }, svg);
+            el("title", {}, bar, d.label + ": " + d.text);
+            el("text", { x: cx, y: d.v < 0 ? by + bh + 13 : by - 5, "text-anchor": "middle",
+                fill: C.ink2, style: "font:" + FONT }, svg, fit(d.text, slot - 2));
+            el("text", { x: cx, y: labelY, "text-anchor": "middle", fill: ink,
+                style: "font:" + FONT }, svg, fit(d.label, slot - 4));
+        });
+        el("line", { x1: pad, x2: W - pad, y1: zy, y2: zy, stroke: C.axis }, svg);
+    }
+    function render(chart) {
+        var table = chart.table, cfg = chart.cfg, data = [];
+        bodyRows(table).forEach(function (r) {
+            var t = cellText(r, chart.valueCol), v = M.num(t);
+            if (v !== null) { data.push({ label: cellText(r, chart.labelCol), text: t, v: v }); }
+        });
+        var hdr = headers(table)[chart.valueCol];
+        var title = chart.valueCol === chart.initialCol && cfg.title ? cfg.title : hdr;
+        chart.div.innerHTML = "";
+        if (!data.length) { return; }
+        var C = isDark()
+            ? { pos: "#338ced", neg: "#eb6263", ink2: "#9c9c9c", axis: "#474747" }
+            : { pos: "#257de0", neg: "#ec4647", ink2: "#666666", axis: "#c2c2c2" };
+        var ink = getComputedStyle(document.body).color;
+        var W = Math.max(360, Math.min(chart.div.clientWidth || 800, 900));
+        (cfg.type === "vbar" ? vbar : hbar)(chart.div, data, title, W, C, ink);
+    }
+    function fail(div, msg) {
+        div.innerHTML = "";
+        var e = document.createElement("div");
+        e.className = "mdview-chart-error";
+        e.textContent = "chart: " + msg;
+        div.appendChild(e);
+    }
+    var charts = [];
+    document.querySelectorAll("div.mdview-chart").forEach(function (div) {
+        var cfg = {};
+        try {
+            cfg = JSON.parse(div.getAttribute("data-config") || "{}");
+        } catch (e) {
+            cfg = {};
+        }
+        var table = findTable(div);
+        if (!table || !table.tHead || !table.tBodies[0]) {
+            return fail(div, "no table found above this block");
+        }
+        var names = headers(table);
+        var labelCol = cfg.label ? names.indexOf(cfg.label) : 0;
+        if (labelCol < 0) { return fail(div, "no column named '" + cfg.label + "'"); }
+        var valueCol = -1;
+        if (cfg.value) {
+            valueCol = names.indexOf(cfg.value);
+            if (valueCol < 0) { return fail(div, "no column named '" + cfg.value + "'"); }
+        } else {
+            for (var c = 0; c < names.length && valueCol < 0; c++) {
+                if (c !== labelCol && isNumericCol(table, c)) { valueCol = c; }
+            }
+            if (valueCol < 0) { return fail(div, "no numeric column to chart"); }
+        }
+        var chart = { div: div, table: table, cfg: cfg, labelCol: labelCol,
+            valueCol: valueCol, initialCol: valueCol };
+        charts.push(chart);
+        table.addEventListener("mdview-sort", function (e) {
+            var col = e.detail.col;
+            if (e.detail.state === "none") {
+                chart.valueCol = chart.initialCol;
+            } else if (col !== chart.labelCol && isNumericCol(table, col)) {
+                chart.valueCol = col;
+            }
+            render(chart);
+        });
+        render(chart);
+    });
+    var timer;
+    window.addEventListener("resize", function () {
+        clearTimeout(timer);
+        timer = setTimeout(function () { charts.forEach(render); }, 100);
+    });
+})();
+</script>"""
+
+_CHART_BLOCK = re.compile(r"^```chart[ \t]*\n(.*?)^```[ \t]*$", re.MULTILINE | re.DOTALL)
+
+
+def chart_blocks_to_html(md_content: str) -> str:
+    """Replace each ```chart block with a placeholder div that CHART_SCRIPT draws into."""
+
+    def repl(match: re.Match[str]) -> str:
+        cfg = {}
+        for line in match.group(1).splitlines():
+            key, sep, value = line.partition(":")
+            if sep and key.strip():
+                cfg[key.strip().lower()] = value.strip()
+        data = html.escape(json.dumps(cfg), quote=True)
+        return f'\n<div class="mdview-chart" data-config="{data}"></div>\n'
+
+    return _CHART_BLOCK.sub(repl, md_content)
+
+
+_IMG_SRC = re.compile(r'(<img\b[^>]*?\bsrc=")([^"]+)(")', re.IGNORECASE)
+
+
+def inline_local_images(html: str, base_dir: Path) -> str:
+    """Replace relative/local `<img src>` paths with data URIs.
+
+    The document is handed to the window as a string, so it has no base URL and relative
+    image paths would not resolve. Remote (http/https/data) sources are left alone, as are
+    paths that don't exist.
+    """
+
+    def repl(match: re.Match[str]) -> str:
+        src = match.group(2)
+        url = urlparse(src)
+        if url.scheme not in ("", "file"):
+            return match.group(0)
+        path = Path(unquote(url.path)).expanduser()
+        if not path.is_absolute():
+            path = base_dir / path
+        mime = mimetypes.guess_type(path.name)[0]
+        if not mime or not mime.startswith("image/") or not path.is_file():
+            return match.group(0)
+        data = base64.b64encode(path.read_bytes()).decode("ascii")
+        return f"{match.group(1)}data:{mime};base64,{data}{match.group(3)}"
+
+    return _IMG_SRC.sub(repl, html)
+
 
 def render_markdown(md_content: str) -> str:
     """Convert Markdown content to HTML using GitHub-flavored extensions."""
@@ -499,12 +810,25 @@ def render_markdown(md_content: str) -> str:
             },
         },
     )
-    return md.convert(md_content)
+    return md.convert(chart_blocks_to_html(md_content))
 
 
-def create_html_document(md_content: str, title: str, css: str, scroll_y: int = 0) -> str:
-    """Create a complete HTML document with GitHub styling."""
+def create_html_document(
+    md_content: str,
+    title: str,
+    css: str,
+    scroll_y: int = 0,
+    base_dir: Path | None = None,
+) -> str:
+    """Create a complete HTML document with GitHub styling.
+
+    `base_dir` is the directory relative image paths resolve against; local images are
+    embedded as data URIs.
+    """
 
     html_content = render_markdown(md_content)
+    if base_dir is not None:
+        html_content = inline_local_images(html_content, base_dir)
     script = RELOAD_SCRIPT.replace("__SCROLL_Y__", str(int(scroll_y)))
+    script += TABLE_SORT_SCRIPT + CHART_SCRIPT
     return HTML_TEMPLATE.format(title=title, css=css, content=html_content, script=script)
