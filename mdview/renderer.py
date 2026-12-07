@@ -449,7 +449,10 @@ RELOAD_SCRIPT = """<style>
 #mdview-menu div { padding: 4px 16px; cursor: default; }
 #mdview-menu div:hover { background: #316dca; color: #ffffff; }
 </style>
-<div id="mdview-menu"><div id="mdview-refresh">Refresh</div></div>
+<div id="mdview-menu">
+    <div id="mdview-refresh">Refresh</div>
+    <div id="mdview-find-item">Find…</div>
+</div>
 <script>
 (function () {
     var menu = document.getElementById("mdview-menu");
@@ -482,6 +485,163 @@ RELOAD_SCRIPT = """<style>
     });
     document.addEventListener("click", function () { menu.style.display = "none"; });
     document.getElementById("mdview-refresh").addEventListener("click", reload);
+})();
+</script>"""
+
+# Find in page: cmd-F/ctrl-F (or right-click "Find…") opens the find bar; Enter/cmd-G next,
+# shift-Enter/shift-cmd-G previous, Escape closes. Case-insensitive; highlights all matches.
+SEARCH_SCRIPT = """<style>
+#mdview-find {
+    position: fixed; top: 8px; right: 16px; z-index: 1001; display: none;
+    align-items: center; gap: 6px; padding: 6px 8px;
+    background: #2d333b; color: #e6edf3; border: 1px solid #444c56; border-radius: 6px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4); font: 13px -apple-system, sans-serif;
+}
+#mdview-find input {
+    width: 220px; padding: 3px 6px; font: inherit; color: inherit; background: #22272e;
+    border: 1px solid #444c56; border-radius: 4px; outline: none;
+}
+#mdview-find input:focus { border-color: #316dca; }
+#mdview-find span { min-width: 64px; text-align: center; opacity: 0.8;
+    -webkit-user-select: none; user-select: none; }
+#mdview-find button {
+    padding: 2px 7px; font: inherit; color: inherit; background: transparent;
+    border: 1px solid transparent; border-radius: 4px; cursor: pointer;
+}
+#mdview-find button:hover { background: #444c56; }
+mark.mdview-hit { background: #bb800966; color: inherit; border-radius: 2px; }
+mark.mdview-hit.mdview-current { background: #f2cc60; color: #1f2328; }
+</style>
+<div id="mdview-find">
+    <input id="mdview-find-input" type="text" placeholder="Find" spellcheck="false">
+    <span id="mdview-find-count"></span>
+    <button id="mdview-find-prev" title="Previous (shift-Enter)">&#x2191;</button>
+    <button id="mdview-find-next" title="Next (Enter)">&#x2193;</button>
+    <button id="mdview-find-close" title="Close (Escape)">&#x2715;</button>
+</div>
+<script>
+(function () {
+    var bar = document.getElementById("mdview-find");
+    var input = document.getElementById("mdview-find-input");
+    var count = document.getElementById("mdview-find-count");
+    var hits = [];
+    var current = -1;
+    var SKIP = { SCRIPT: 1, STYLE: 1, TEXTAREA: 1, svg: 1, SVG: 1, CANVAS: 1 };
+    var OWN = { "mdview-find": 1, "mdview-menu": 1 };
+
+    function clear() {
+        hits.forEach(function (mark) {
+            var parent = mark.parentNode;
+            if (!parent) { return; }
+            parent.replaceChild(document.createTextNode(mark.textContent), mark);
+            parent.normalize();
+        });
+        hits = [];
+        current = -1;
+    }
+
+    function textNodes() {
+        var nodes = [];
+        var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+            acceptNode: function (node) {
+                for (var el = node.parentNode; el && el !== document.body; el = el.parentNode) {
+                    if (SKIP[el.nodeName] || OWN[el.id]) {
+                        return NodeFilter.FILTER_REJECT;
+                    }
+                }
+                return node.nodeValue ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+            }
+        });
+        while (walker.nextNode()) { nodes.push(walker.currentNode); }
+        return nodes;
+    }
+
+    function search() {
+        clear();
+        var query = input.value.toLowerCase();
+        if (query) {
+            textNodes().forEach(function (node) {
+                var lower = node.nodeValue.toLowerCase();
+                var idx = lower.indexOf(query);
+                while (idx !== -1) {
+                    var match = node.splitText(idx);
+                    node = match.splitText(query.length);
+                    var mark = document.createElement("mark");
+                    mark.className = "mdview-hit";
+                    match.parentNode.replaceChild(mark, match);
+                    mark.appendChild(match);
+                    hits.push(mark);
+                    lower = node.nodeValue.toLowerCase();
+                    idx = lower.indexOf(query);
+                }
+            });
+        }
+        if (hits.length) {
+            var y = window.scrollY;
+            current = 0;
+            for (var i = 0; i < hits.length; i++) {
+                if (hits[i].getBoundingClientRect().top + window.scrollY >= y) {
+                    current = i;
+                    break;
+                }
+            }
+            show();
+        } else {
+            count.textContent = query ? "0 of 0" : "";
+        }
+    }
+
+    function show() {
+        hits.forEach(function (mark, i) {
+            mark.classList.toggle("mdview-current", i === current);
+        });
+        count.textContent = (current + 1) + " of " + hits.length;
+        hits[current].scrollIntoView({ block: "center" });
+    }
+
+    function step(delta) {
+        if (!hits.length) { return; }
+        current = (current + delta + hits.length) % hits.length;
+        show();
+    }
+
+    function open() {
+        document.getElementById("mdview-menu").style.display = "none";
+        bar.style.display = "flex";
+        var sel = window.getSelection().toString();
+        if (sel && sel.indexOf("\\n") === -1) { input.value = sel; search(); }
+        input.focus();
+        input.select();
+    }
+
+    function close() {
+        clear();
+        count.textContent = "";
+        bar.style.display = "none";
+    }
+
+    input.addEventListener("input", search);
+    input.addEventListener("keydown", function (e) {
+        if (e.key === "Enter") { e.preventDefault(); step(e.shiftKey ? -1 : 1); }
+    });
+    document.addEventListener("keydown", function (e) {
+        var mod = e.metaKey || e.ctrlKey;
+        var key = e.key.toLowerCase();
+        if (mod && key === "f") {
+            e.preventDefault();
+            open();
+        } else if (mod && key === "g") {
+            e.preventDefault();
+            if (bar.style.display !== "flex") { open(); } else { step(e.shiftKey ? -1 : 1); }
+        } else if (e.key === "Escape" && bar.style.display === "flex") {
+            close();
+        }
+    });
+    function on(id, fn) { document.getElementById(id).addEventListener("click", fn); }
+    on("mdview-find-item", open);
+    on("mdview-find-prev", function () { step(-1); });
+    on("mdview-find-next", function () { step(1); });
+    on("mdview-find-close", close);
 })();
 </script>"""
 
@@ -830,5 +990,5 @@ def create_html_document(
     if base_dir is not None:
         html_content = inline_local_images(html_content, base_dir)
     script = RELOAD_SCRIPT.replace("__SCROLL_Y__", str(int(scroll_y)))
-    script += TABLE_SORT_SCRIPT + CHART_SCRIPT
+    script += SEARCH_SCRIPT + TABLE_SORT_SCRIPT + CHART_SCRIPT
     return HTML_TEMPLATE.format(title=title, css=css, content=html_content, script=script)

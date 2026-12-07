@@ -78,6 +78,14 @@ def test_document_without_base_dir_keeps_paths():
     assert 'src="a.png"' in doc
 
 
+def test_document_includes_search():
+    """The full document includes the find bar and its context-menu entry."""
+
+    doc = create_html_document("# hi", title="t", css="")
+    assert 'id="mdview-find"' in doc
+    assert 'id="mdview-find-item"' in doc
+
+
 def _chart_configs(text):
     return [json.loads(html.unescape(m)) for m in re.findall(r'data-config="([^"]*)"', text)]
 
