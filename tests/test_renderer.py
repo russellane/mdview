@@ -84,6 +84,7 @@ def test_document_includes_search():
     doc = create_html_document("# hi", title="t", css="")
     assert 'id="mdview-find"' in doc
     assert 'id="mdview-find-item"' in doc
+    assert 'id="mdview-find-case"' in doc
 
 
 def _chart_configs(text):

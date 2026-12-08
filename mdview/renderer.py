@@ -489,7 +489,8 @@ RELOAD_SCRIPT = """<style>
 </script>"""
 
 # Find in page: cmd-F/ctrl-F (or right-click "Find…") opens the find bar; Enter/cmd-G next,
-# shift-Enter/shift-cmd-G previous, Escape closes. Case-insensitive; highlights all matches.
+# shift-Enter/shift-cmd-G previous, Escape closes. Case-insensitive unless
+# "Aa" is toggled on (state survives reloads); highlights all matches.
 SEARCH_SCRIPT = """<style>
 #mdview-find {
     position: fixed; top: 8px; right: 16px; z-index: 1001; display: none;
@@ -509,11 +510,13 @@ SEARCH_SCRIPT = """<style>
     border: 1px solid transparent; border-radius: 4px; cursor: pointer;
 }
 #mdview-find button:hover { background: #444c56; }
+#mdview-find button.mdview-on { background: #316dca; color: #ffffff; }
 mark.mdview-hit { background: #bb800966; color: inherit; border-radius: 2px; }
 mark.mdview-hit.mdview-current { background: #f2cc60; color: #1f2328; }
 </style>
 <div id="mdview-find">
     <input id="mdview-find-input" type="text" placeholder="Find" spellcheck="false">
+    <button id="mdview-find-case" title="Match case">Aa</button>
     <span id="mdview-find-count"></span>
     <button id="mdview-find-prev" title="Previous (shift-Enter)">&#x2191;</button>
     <button id="mdview-find-next" title="Next (Enter)">&#x2193;</button>
@@ -524,6 +527,11 @@ mark.mdview-hit.mdview-current { background: #f2cc60; color: #1f2328; }
     var bar = document.getElementById("mdview-find");
     var input = document.getElementById("mdview-find-input");
     var count = document.getElementById("mdview-find-count");
+    var caseBtn = document.getElementById("mdview-find-case");
+    var matchCase = false;
+    try { matchCase = window.sessionStorage.getItem("mdview-find-case") === "1"; } catch (e) {}
+    caseBtn.classList.toggle("mdview-on", matchCase);
+    function fold(text) { return matchCase ? text : text.toLowerCase(); }
     var hits = [];
     var current = -1;
     var SKIP = { SCRIPT: 1, STYLE: 1, TEXTAREA: 1, svg: 1, SVG: 1, CANVAS: 1 };
@@ -558,10 +566,10 @@ mark.mdview-hit.mdview-current { background: #f2cc60; color: #1f2328; }
 
     function search() {
         clear();
-        var query = input.value.toLowerCase();
+        var query = fold(input.value);
         if (query) {
             textNodes().forEach(function (node) {
-                var lower = node.nodeValue.toLowerCase();
+                var lower = fold(node.nodeValue);
                 var idx = lower.indexOf(query);
                 while (idx !== -1) {
                     var match = node.splitText(idx);
@@ -571,7 +579,7 @@ mark.mdview-hit.mdview-current { background: #f2cc60; color: #1f2328; }
                     match.parentNode.replaceChild(mark, match);
                     mark.appendChild(match);
                     hits.push(mark);
-                    lower = node.nodeValue.toLowerCase();
+                    lower = fold(node.nodeValue);
                     idx = lower.indexOf(query);
                 }
             });
@@ -642,6 +650,14 @@ mark.mdview-hit.mdview-current { background: #f2cc60; color: #1f2328; }
     on("mdview-find-prev", function () { step(-1); });
     on("mdview-find-next", function () { step(1); });
     on("mdview-find-close", close);
+    on("mdview-find-case", function () {
+        matchCase = !matchCase;
+        try { window.sessionStorage.setItem("mdview-find-case", matchCase ? "1" : "0"); }
+        catch (e) {}
+        caseBtn.classList.toggle("mdview-on", matchCase);
+        search();
+        input.focus();
+    });
 })();
 </script>"""
 
