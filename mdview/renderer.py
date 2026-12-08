@@ -432,7 +432,9 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     <style>* {{ -webkit-user-select: text; user-select: text; }}</style>
 </head>
 <body>
+<div id="mdview-content">
 {content}
+</div>
 {script}
 </body>
 </html>
@@ -452,6 +454,7 @@ RELOAD_SCRIPT = """<style>
 <div id="mdview-menu">
     <div id="mdview-refresh">Refresh</div>
     <div id="mdview-find-item">Find…</div>
+    <div id="mdview-source-item">View Source</div>
 </div>
 <script>
 (function () {
@@ -485,6 +488,55 @@ RELOAD_SCRIPT = """<style>
     });
     document.addEventListener("click", function () { menu.style.display = "none"; });
     document.getElementById("mdview-refresh").addEventListener("click", reload);
+})();
+</script>"""
+
+# View source: cmd-U (or right-click "View Source") toggles between the rendered page and
+# the raw Markdown. The mode survives reloads; it runs before RELOAD_SCRIPT so that the
+# restored scroll position applies to the restored view.
+SOURCE_SCRIPT = """<style>
+#mdview-source { white-space: pre-wrap; word-wrap: break-word; }
+</style>
+<pre id="mdview-source" style="display: none">__SOURCE__</pre>
+<script>
+(function () {
+    var content = document.getElementById("mdview-content");
+    var source = document.getElementById("mdview-source");
+    var showing = false;
+    try { showing = window.sessionStorage.getItem("mdview-source") === "1"; } catch (e) {}
+
+    function apply() {
+        content.style.display = showing ? "none" : "";
+        source.style.display = showing ? "" : "none";
+    }
+
+    function toggle() {
+        var menu = document.getElementById("mdview-menu");
+        if (menu) { menu.style.display = "none"; }
+        var close = document.getElementById("mdview-find-close");
+        if (close) { close.click(); }
+        showing = !showing;
+        try { window.sessionStorage.setItem("mdview-source", showing ? "1" : "0"); } catch (e) {}
+        apply();
+        window.scrollTo(0, 0);
+        // Charts drawn while hidden had no width to measure; redraw them.
+        if (!showing) { window.dispatchEvent(new Event("resize")); }
+    }
+
+    apply();
+    document.addEventListener("keydown", function (e) {
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "u") {
+            e.preventDefault();
+            toggle();
+        }
+    });
+    document.addEventListener("contextmenu", function () {
+        var item = document.getElementById("mdview-source-item");
+        if (item) { item.textContent = showing ? "View Rendered" : "View Source"; }
+    });
+    document.addEventListener("click", function (e) {
+        if (e.target && e.target.id === "mdview-source-item") { toggle(); }
+    });
 })();
 </script>"""
 
@@ -553,7 +605,7 @@ mark.mdview-hit.mdview-current { background: #f2cc60; color: #1f2328; }
         var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
             acceptNode: function (node) {
                 for (var el = node.parentNode; el && el !== document.body; el = el.parentNode) {
-                    if (SKIP[el.nodeName] || OWN[el.id]) {
+                    if (SKIP[el.nodeName] || OWN[el.id] || el.style.display === "none") {
                         return NodeFilter.FILTER_REJECT;
                     }
                 }
@@ -1005,6 +1057,7 @@ def create_html_document(
     html_content = render_markdown(md_content)
     if base_dir is not None:
         html_content = inline_local_images(html_content, base_dir)
-    script = RELOAD_SCRIPT.replace("__SCROLL_Y__", str(int(scroll_y)))
+    script = SOURCE_SCRIPT.replace("__SOURCE__", html.escape(md_content, quote=False))
+    script += RELOAD_SCRIPT.replace("__SCROLL_Y__", str(int(scroll_y)))
     script += SEARCH_SCRIPT + TABLE_SORT_SCRIPT + CHART_SCRIPT
     return HTML_TEMPLATE.format(title=title, css=css, content=html_content, script=script)

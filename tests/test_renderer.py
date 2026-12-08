@@ -87,6 +87,15 @@ def test_document_includes_search():
     assert 'id="mdview-find-case"' in doc
 
 
+def test_document_includes_escaped_source():
+    """The raw Markdown is embedded, HTML-escaped, for the view-source toggle."""
+
+    doc = create_html_document("# hi <b>&</b>", title="t", css="")
+    assert '<div id="mdview-content">' in doc
+    assert 'id="mdview-source-item"' in doc
+    assert "# hi &lt;b&gt;&amp;&lt;/b&gt;</pre>" in doc
+
+
 def _chart_configs(text):
     return [json.loads(html.unescape(m)) for m in re.findall(r'data-config="([^"]*)"', text)]
 
