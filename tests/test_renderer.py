@@ -6,6 +6,8 @@ import json
 import re
 
 from mdview.renderer import (
+    GITHUB_CSS_DARK,
+    GITHUB_CSS_LIGHT,
     chart_blocks_to_html,
     create_html_document,
     inline_local_images,
@@ -94,6 +96,15 @@ def test_document_includes_escaped_source():
     assert '<div id="mdview-content">' in doc
     assert 'id="mdview-source-item"' in doc
     assert "# hi &lt;b&gt;&amp;&lt;/b&gt;</pre>" in doc
+
+
+def test_document_prints_light():
+    """Print has a context-menu entry and always uses the light theme."""
+
+    doc = create_html_document("# hi", title="t", css=GITHUB_CSS_DARK)
+    assert 'id="mdview-print-item"' in doc
+    assert f'<style media="screen">{GITHUB_CSS_DARK}</style>' in doc
+    assert f'<style media="print">{GITHUB_CSS_LIGHT}</style>' in doc
 
 
 def _chart_configs(text):

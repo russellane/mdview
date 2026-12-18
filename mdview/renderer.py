@@ -428,7 +428,8 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{title}</title>
-    <style>{css}</style>
+    <style media="screen">{css}</style>
+    <style media="print">{print_css}</style>
     <style>* {{ -webkit-user-select: text; user-select: text; }}</style>
 </head>
 <body>
@@ -455,6 +456,7 @@ RELOAD_SCRIPT = """<style>
     <div id="mdview-refresh">Refresh</div>
     <div id="mdview-find-item">Find…</div>
     <div id="mdview-source-item">View Source</div>
+    <div id="mdview-print-item">Print…</div>
 </div>
 <script>
 (function () {
@@ -710,6 +712,35 @@ mark.mdview-hit.mdview-current { background: #f2cc60; color: #1f2328; }
         search();
         input.focus();
     });
+})();
+</script>"""
+
+# Print: cmd-P (or right-click "Print…") opens the print panel for whichever view is showing
+# (rendered or source). Paper always gets the light theme (HTML_TEMPLATE's print stylesheet):
+# WebKit drops backgrounds when printing, so dark-theme text would print light-on-white.
+# Charts bake their text color in at draw time, so override it here.
+PRINT_SCRIPT = """<style>
+@media print {
+    body { padding: 0; }
+    #mdview-menu, #mdview-find { display: none !important; }
+    .mdview-chart text { fill: #1f2328; }
+    h1, h2, h3, h4, h5, h6 { page-break-after: avoid; }
+    img, tr, .mdview-chart { page-break-inside: avoid; }
+}
+</style>
+<script>
+(function () {
+    function printPage() {
+        document.getElementById("mdview-menu").style.display = "none";
+        window.print();
+    }
+    document.addEventListener("keydown", function (e) {
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "p") {
+            e.preventDefault();
+            printPage();
+        }
+    });
+    document.getElementById("mdview-print-item").addEventListener("click", printPage);
 })();
 </script>"""
 
@@ -1059,5 +1090,11 @@ def create_html_document(
         html_content = inline_local_images(html_content, base_dir)
     script = SOURCE_SCRIPT.replace("__SOURCE__", html.escape(md_content, quote=False))
     script += RELOAD_SCRIPT.replace("__SCROLL_Y__", str(int(scroll_y)))
-    script += SEARCH_SCRIPT + TABLE_SORT_SCRIPT + CHART_SCRIPT
-    return HTML_TEMPLATE.format(title=title, css=css, content=html_content, script=script)
+    script += SEARCH_SCRIPT + TABLE_SORT_SCRIPT + CHART_SCRIPT + PRINT_SCRIPT
+    return HTML_TEMPLATE.format(
+        title=title,
+        css=css,
+        print_css=GITHUB_CSS_LIGHT,
+        content=html_content,
+        script=script,
+    )
