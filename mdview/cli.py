@@ -8,6 +8,10 @@ from libcli import BaseCLI
 
 from mdview.renderer import GITHUB_CSS_DARK, GITHUB_CSS_LIGHT, create_html_document
 
+if sys.platform == "darwin":
+    # pyobjc; installed with pywebview on macOS.
+    from Foundation import NSBundle
+
 __all__ = ["MdviewCLI"]
 
 
@@ -69,8 +73,11 @@ class MdviewCLI(BaseCLI):
             self._md_content, title=title, css=self._css, base_dir=self._base_dir
         )
 
+        if sys.platform == "darwin":
+            _set_macos_app_name(title)
+
         webview.create_window(
-            f"Markdown Viewer - {title}",
+            title,
             html=html_document,
             width=1000,
             height=800,
@@ -106,6 +113,16 @@ class _Api:
         """Return the reloaded document; javascript swaps it in."""
 
         return self._cli.reload(scroll_y)
+
+
+def _set_macos_app_name(name: str) -> None:
+    """Set the app name macOS shows in the Dock tooltip and menu bar (default "Python")."""
+
+    # Must run before `webview.start` creates the NSApplication, which registers this name
+    # with LaunchServices.
+    bundle = NSBundle.mainBundle()
+    info = bundle.localizedInfoDictionary() or bundle.infoDictionary()
+    info["CFBundleName"] = name
 
 
 def main(args: list[str] | None = None) -> None:
