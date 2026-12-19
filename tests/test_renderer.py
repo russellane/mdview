@@ -4,10 +4,15 @@ import base64
 import html
 import json
 import re
+import shutil
+import subprocess
+
+import pytest
 
 from mdview.renderer import (
     GITHUB_CSS_DARK,
     GITHUB_CSS_LIGHT,
+    TABLE_SORT_SCRIPT,
     chart_blocks_to_html,
     create_html_document,
     inline_local_images,
@@ -71,6 +76,50 @@ def test_document_embeds_images_and_sort_script(tmp_path):
     assert "data:image/png;base64," in doc
     assert "<table>" in doc
     assert "data-mdview-sort" in doc
+
+
+def _sort_dates(cells):
+    """Run the table-sort script's date() on each cell in JavaScriptCore."""
+
+    js = TABLE_SORT_SCRIPT[
+        TABLE_SORT_SCRIPT.index("    var MONTHS") : TABLE_SORT_SCRIPT.index(
+            "    function isTotal"
+        )
+    ]
+    out = subprocess.run(
+        [
+            "osascript",
+            "-l",
+            "JavaScript",
+            "-e",
+            f"{js}JSON.stringify({json.dumps(cells)}.map(date))",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return json.loads(out.stdout)
+
+
+@pytest.mark.skipif(shutil.which("osascript") is None, reason="needs macOS JavaScriptCore")
+def test_table_sort_dates():
+    """Date cells sort in time order; other text isn't a date."""
+
+    in_order = [
+        "Tuesday, April 7, 2026, 3:09 PM MST",
+        "Sept. 5, 2026",
+        "Saturday, December 19, 2026, 12:00 AM MST",
+        "Saturday, December 19, 2026, 2:45 AM MST",
+        "2026-12-19 11:18",
+        "Saturday, December 19, 2026, 12:30 PM MST",
+    ]
+    values = _sort_dates(in_order)
+    assert values == sorted(values)
+    assert len(set(values)) == len(values)
+    no_year = _sort_dates(["Tue, Feb 3", "Fri, Apr 3", "Wed, Sep 16"])
+    assert no_year == sorted(no_year)
+    not_dates = ["April", "March and September", "Car", "$1,234", "2026", "Apr 8 and Apr 20"]
+    assert _sort_dates(not_dates) == [None] * len(not_dates)
 
 
 def test_document_without_base_dir_keeps_paths():

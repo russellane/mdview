@@ -745,6 +745,8 @@ PRINT_SCRIPT = """<style>
 </script>"""
 
 # Click a table header to sort by that column: ascending, descending, then original order.
+# Date columns (Saturday, December 19, 2026, 11:18 AM MST / Tue, Feb 3 / 2026-12-19 11:18)
+# sort by date; a date without a year sorts within one year.
 # Numeric columns ($1,234 / −7.9% / +$13,550.00 (−6.5%)) sort by their leading number.
 # Total rows (first cell starting with "Total", or empty) stay at the bottom.
 TABLE_SORT_SCRIPT = """<style>
@@ -759,6 +761,23 @@ th[data-mdview-sort="desc"]::after { content: "\\00a0\\25BC"; opacity: 0.8; }
         var t = text.replace(/[\\u2212\\u2013]/g, "-").replace(/[$,%+~*\\s]/g, "");
         var m = t.match(/^-?\\d+(\\.\\d+)?/);
         return m ? parseFloat(m[0]) : null;
+    }
+    var MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split(" ");
+    var ISO_DATE = /^(\\d{4})-(\\d{1,2})-(\\d{1,2})(?:[T ](\\d{1,2}):(\\d{2})(?::(\\d{2}))?)?$/;
+    var NAMED_DATE = new RegExp("^(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\\\\.?,? )?" +
+        "(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\\\\.? (\\\\d{1,2})" +
+        "(?:,? (\\\\d{4}))?(?:,? (\\\\d{1,2}):(\\\\d{2}) ?([ap])?\\\\.?m?\\\\.?)?" +
+        "(?: [a-z]{2,5})?$", "i");
+    function date(text) {
+        var t = text.replace(/\\s+/g, " ").trim(), m = t.match(ISO_DATE), h;
+        if (m) {
+            return Date.UTC(+m[1], m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0));
+        }
+        m = t.match(NAMED_DATE);
+        if (!m) { return null; }
+        h = m[4] ? +m[4] % (m[6] ? 12 : 24) + (/p/i.test(m[6] || "") ? 12 : 0) : 0;
+        return Date.UTC(m[3] ? +m[3] : 2000, MONTHS.indexOf(m[1].toLowerCase()), +m[2],
+            h, m[5] ? +m[5] : 0);
     }
     function isTotal(row) {
         var c = row.cells[0];
@@ -782,6 +801,10 @@ th[data-mdview-sort="desc"]::after { content: "\\00a0\\25BC"; opacity: 0.8; }
         if (next === "none") {
             body.sort(function (a, b) { return a._mdviewIndex - b._mdviewIndex; });
         } else {
+            var filled = body.filter(function (r) { return cell(r) !== ""; });
+            var dated = filled.length > 0 && filled.every(function (r) {
+                return date(cell(r)) !== null;
+            });
             var numeric = body.every(function (r) {
                 return cell(r) === "" || num(cell(r)) !== null;
             });
@@ -789,7 +812,7 @@ th[data-mdview-sort="desc"]::after { content: "\\00a0\\25BC"; opacity: 0.8; }
             body.sort(function (a, b) {
                 var x = cell(a), y = cell(b);
                 if (x === "" || y === "") { return (x === "") - (y === ""); }
-                var d = numeric ? num(x) - num(y) :
+                var d = dated ? date(x) - date(y) : numeric ? num(x) - num(y) :
                     x.localeCompare(y, undefined, { numeric: true, sensitivity: "base" });
                 return d * dir || a._mdviewIndex - b._mdviewIndex;
             });
