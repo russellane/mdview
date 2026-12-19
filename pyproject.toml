@@ -82,7 +82,7 @@ convention = "google"
 
 [[tool.mypy.overrides]]
 module = [
-    "Foundation",
+    "AppKit",
     "libcli",
     "markdown",
     "webview",
