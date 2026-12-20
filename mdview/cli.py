@@ -67,7 +67,7 @@ class MdviewCLI(BaseCLI):
                 print(f"Error: File not found: {self._md_path}", file=sys.stderr)
                 sys.exit(1)
             title = self._md_path.name
-        window_title = f"mdview - {title}"
+        window_title = f"mdview - {self._md_path.resolve() if self._md_path else title}"
 
         if sys.platform == "darwin":
             _name_dock_icon(window_title, self.argv if self.argv is not None else sys.argv[1:])
@@ -133,6 +133,7 @@ def _name_dock_icon(name: str, argv: list[str]) -> None:
     name set at runtime, but names an executable outside any bundle after its file, and
     gives it that file's icon (the Markdown document icon, for a name ending in ".md"). So
     run mdview again from a copy of the interpreter named `name`, wait for it, and exit.
+    A file name can't hold "/", but the Dock (like Finder) shows a ":" in one as "/".
     """
 
     bundle = NSBundle.mainBundle()
@@ -141,7 +142,7 @@ def _name_dock_icon(name: str, argv: list[str]) -> None:
         return
 
     with tempfile.TemporaryDirectory(prefix="mdview-") as tmp:
-        exe = Path(tmp, name)
+        exe = Path(tmp, name.replace("/", ":"))
         try:
             shutil.copy2(bundle.executablePath(), exe)
             # The interpreter finds mdview's virtualenv from this, as from Python's own
