@@ -748,6 +748,8 @@ PRINT_SCRIPT = """<style>
 # Date columns (Saturday, December 19, 2026, 11:18 AM MST / Tue, Feb 3 / 2026-12-19 11:18)
 # sort by date; a date without a year sorts within one year.
 # Numeric columns ($1,234 / −7.9% / +$13,550.00 (−6.5%)) sort by their leading number.
+# Empty cells and a lone dash (–, —, −, -) are blank: they sort last, and don't stop a
+# column from sorting by number or date.
 # Total rows (first cell starting with "Total", or empty) stay at the bottom.
 TABLE_SORT_SCRIPT = """<style>
 th[data-mdview-sort] { cursor: pointer; -webkit-user-select: none; user-select: none; }
@@ -761,6 +763,9 @@ th[data-mdview-sort="desc"]::after { content: "\\00a0\\25BC"; opacity: 0.8; }
         var t = text.replace(/[\\u2212\\u2013]/g, "-").replace(/[$,%+~*\\s]/g, "");
         var m = t.match(/^-?\\d+(\\.\\d+)?/);
         return m ? parseFloat(m[0]) : null;
+    }
+    function blank(text) {
+        return /^[\u2013\u2014\u2212-]?$/.test(text);
     }
     var MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split(" ");
     var ISO_DATE = /^(\\d{4})-(\\d{1,2})-(\\d{1,2})(?:[T ](\\d{1,2}):(\\d{2})(?::(\\d{2}))?)?$/;
@@ -801,17 +806,17 @@ th[data-mdview-sort="desc"]::after { content: "\\00a0\\25BC"; opacity: 0.8; }
         if (next === "none") {
             body.sort(function (a, b) { return a._mdviewIndex - b._mdviewIndex; });
         } else {
-            var filled = body.filter(function (r) { return cell(r) !== ""; });
+            var filled = body.filter(function (r) { return !blank(cell(r)); });
             var dated = filled.length > 0 && filled.every(function (r) {
                 return date(cell(r)) !== null;
             });
             var numeric = body.every(function (r) {
-                return cell(r) === "" || num(cell(r)) !== null;
+                return blank(cell(r)) || num(cell(r)) !== null;
             });
             var dir = next === "asc" ? 1 : -1;
             body.sort(function (a, b) {
                 var x = cell(a), y = cell(b);
-                if (x === "" || y === "") { return (x === "") - (y === ""); }
+                if (blank(x) || blank(y)) { return blank(x) - blank(y); }
                 var d = dated ? date(x) - date(y) : numeric ? num(x) - num(y) :
                     x.localeCompare(y, undefined, { numeric: true, sensitivity: "base" });
                 return d * dir || a._mdviewIndex - b._mdviewIndex;

@@ -122,6 +122,32 @@ def test_table_sort_dates():
     assert _sort_dates(not_dates) == [None] * len(not_dates)
 
 
+def _sort_js(expr):
+    """Evaluate `expr` after the table-sort script's num() and blank() in JavaScriptCore."""
+
+    js = TABLE_SORT_SCRIPT[
+        TABLE_SORT_SCRIPT.index("    function num") : TABLE_SORT_SCRIPT.index("    var MONTHS")
+    ]
+    out = subprocess.run(
+        ["osascript", "-l", "JavaScript", "-e", f"{js}JSON.stringify({expr})"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return json.loads(out.stdout)
+
+
+@pytest.mark.skipif(shutil.which("osascript") is None, reason="needs macOS JavaScriptCore")
+def test_table_sort_dashes_are_blank():
+    """A lone dash is blank, so a column of numbers and dashes still sorts by number."""
+
+    cells = ["1,825", "925", "–", "−45", "−540", "", "—", "−", "-"]
+    blanks = _sort_js(f"{json.dumps(cells)}.map(blank)")
+    assert blanks == [False, False, True, False, False, True, True, True, True]
+    nums = _sort_js(f"{json.dumps(cells)}.filter(function (c) {{ return !blank(c); }}).map(num)")
+    assert nums == [1825, 925, -45, -540]
+
+
 def test_document_without_base_dir_keeps_paths():
     """With no base_dir, image paths are left as written."""
 
