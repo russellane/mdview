@@ -453,6 +453,8 @@ RELOAD_SCRIPT = """<style>
 #mdview-menu div:hover { background: #316dca; color: #ffffff; }
 </style>
 <div id="mdview-menu">
+    <div id="mdview-back-item">Back</div>
+    <div id="mdview-forward-item">Forward</div>
     <div id="mdview-refresh">Refresh</div>
     <div id="mdview-find-item">Find…</div>
     <div id="mdview-source-item">View Source</div>
@@ -722,7 +724,7 @@ mark.mdview-hit.mdview-current { background: #f2cc60; color: #1f2328; }
 PRINT_SCRIPT = """<style>
 @media print {
     body { padding: 0; }
-    #mdview-menu, #mdview-find { display: none !important; }
+    #mdview-menu, #mdview-find, #mdview-nav { display: none !important; }
     .mdview-chart text { fill: #1f2328; }
     h1, h2, h3, h4, h5, h6 { page-break-after: avoid; }
     img, tr, .mdview-chart { page-break-inside: avoid; }
@@ -741,6 +743,107 @@ PRINT_SCRIPT = """<style>
         }
     });
     document.getElementById("mdview-print-item").addEventListener("click", printPage);
+})();
+</script>"""
+
+# Back and forward: the buttons at top left, cmd-[ and cmd-] (or cmd-left and cmd-right), or
+# right-click "Back" and "Forward". A link to "#anchor" jumps within the page and a link to a
+# Markdown file opens it in this window, each a step that back undoes; other links open
+# outside mdview. Python keeps the history (MdviewCLI.follow), as the document is replaced
+# when another file opens; __NAV__ says whether back and forward can go, and the anchor to
+# show on arrival. It runs last, so the anchor's place is measured after charts are drawn.
+NAV_SCRIPT = """<style>
+#mdview-nav {
+    position: fixed; top: 8px; left: 8px; z-index: 1001; display: flex; gap: 4px;
+    -webkit-user-select: none; user-select: none;
+}
+#mdview-nav button {
+    width: 28px; height: 24px; padding: 0 0 2px; font: 17px -apple-system, sans-serif;
+    color: #e6edf3; background: #2d333b; border: 1px solid #444c56; border-radius: 6px;
+    cursor: pointer;
+}
+#mdview-nav button:hover:enabled { background: #316dca; color: #ffffff; }
+#mdview-nav button:disabled { opacity: 0.35; cursor: default; }
+#mdview-menu div.mdview-disabled { opacity: 0.4; }
+#mdview-menu div.mdview-disabled:hover { background: none; color: inherit; }
+</style>
+<div id="mdview-nav">
+    <button id="mdview-back" title="Back (&#x2318;[)">&#x2039;</button>
+    <button id="mdview-forward" title="Forward (&#x2318;])">&#x203A;</button>
+</div>
+<script>
+(function () {
+    var nav = __NAV__;
+    var back = document.getElementById("mdview-back");
+    var forward = document.getElementById("mdview-forward");
+    var backItem = document.getElementById("mdview-back-item");
+    var forwardItem = document.getElementById("mdview-forward-item");
+
+    function api() { return window.pywebview && window.pywebview.api; }
+
+    function enable(canBack, canForward) {
+        back.disabled = !canBack;
+        forward.disabled = !canForward;
+        backItem.className = canBack ? "" : "mdview-disabled";
+        forwardItem.className = canForward ? "" : "mdview-disabled";
+    }
+
+    function target(id) {
+        return document.getElementById(id) || document.getElementsByName(id)[0];
+    }
+
+    // Python answers with a document to show, or where to scroll in this one.
+    function show(r) {
+        if (!r) { return; }
+        if (r.html) {
+            document.open();
+            document.write(r.html);
+            document.close();
+            return;
+        }
+        var el = r.anchor && target(r.anchor);
+        if (el) { el.scrollIntoView(); } else { window.scrollTo(0, r.y); }
+        enable(r.back, r.forward);
+    }
+
+    function go(button) {
+        if (!button.disabled && api()) {
+            api()[button === back ? "back" : "forward"](Math.round(window.scrollY)).then(show);
+        }
+    }
+
+    enable(nav.back, nav.forward);
+    if (nav.anchor && target(nav.anchor)) { target(nav.anchor).scrollIntoView(); }
+
+    back.addEventListener("click", function () { go(back); });
+    forward.addEventListener("click", function () { go(forward); });
+    backItem.addEventListener("click", function () { go(back); });
+    forwardItem.addEventListener("click", function () { go(forward); });
+    document.addEventListener("keydown", function (e) {
+        if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) { return; }
+        // In the find box, cmd-left and cmd-right move the cursor.
+        var typing = e.target && e.target.tagName === "INPUT";
+        if (e.key === "[" || (e.key === "ArrowLeft" && !typing)) {
+            e.preventDefault();
+            go(back);
+        } else if (e.key === "]" || (e.key === "ArrowRight" && !typing)) {
+            e.preventDefault();
+            go(forward);
+        }
+    });
+    document.addEventListener("click", function (e) {
+        var link = e.target.closest ? e.target.closest("a[href]") : null;
+        if (!link || !api()) { return; }
+        // Left to itself, the window would show the link in place of this document.
+        e.preventDefault();
+        var href = link.getAttribute("href");
+        if (href.charAt(0) === "#") {
+            var id = href.slice(1);
+            try { id = decodeURIComponent(id); } catch (err) {}
+            if (!target(id)) { return; }
+        }
+        api().follow(href, Math.round(window.scrollY)).then(show);
+    });
 })();
 </script>"""
 
@@ -1100,17 +1203,22 @@ def render_markdown(md_content: str) -> str:
     return md.convert(chart_blocks_to_html(md_content))
 
 
-def create_html_document(
+# Past the first three, each argument is optional, with a default, and passed by keyword.
+def create_html_document(  # noqa: PLR0913
     md_content: str,
     title: str,
     css: str,
     scroll_y: int = 0,
     base_dir: Path | None = None,
+    can_back: bool = False,
+    can_forward: bool = False,
+    anchor: str = "",
 ) -> str:
     """Create a complete HTML document with GitHub styling.
 
     `base_dir` is the directory relative image paths resolve against; local images are
-    embedded as data URIs.
+    embedded as data URIs. `can_back` and `can_forward` enable the back and forward
+    buttons, and the page opens at `anchor`, if given and found, instead of `scroll_y`.
     """
 
     html_content = render_markdown(md_content)
@@ -1119,6 +1227,9 @@ def create_html_document(
     script = SOURCE_SCRIPT.replace("__SOURCE__", html.escape(md_content, quote=False))
     script += RELOAD_SCRIPT.replace("__SCROLL_Y__", str(int(scroll_y)))
     script += SEARCH_SCRIPT + TABLE_SORT_SCRIPT + CHART_SCRIPT + PRINT_SCRIPT
+    nav = json.dumps({"back": can_back, "forward": can_forward, "anchor": anchor})
+    # "<" escaped, so that no "</script>" in an anchor ends the script early.
+    script += NAV_SCRIPT.replace("__NAV__", nav.replace("<", "\\u003c"))
     return HTML_TEMPLATE.format(
         title=title,
         css=css,

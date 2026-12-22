@@ -211,3 +211,22 @@ def test_chart_after_table_renders():
     assert doc.index("<table>") < doc.index('<div class="mdview-chart"')
     assert _chart_configs(doc) == [{"value": "V"}]
     assert "mdview-sort" in doc
+
+
+def _nav(doc):
+    return json.loads(re.search(r"var nav = (\{.*?\});", doc).group(1))
+
+
+def test_document_nav_state():
+    """The back/forward buttons' state and the arrival anchor are embedded, script-safe."""
+
+    assert _nav(create_html_document("# hi", title="t", css="")) == {
+        "back": False,
+        "forward": False,
+        "anchor": "",
+    }
+    doc = create_html_document(
+        "# hi", title="t", css="", can_back=True, can_forward=True, anchor="</script>"
+    )
+    assert _nav(doc) == {"back": True, "forward": True, "anchor": "</script>"}
+    assert '"</script>' not in doc
